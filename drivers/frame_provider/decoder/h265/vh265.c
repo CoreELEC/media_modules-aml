@@ -16128,7 +16128,8 @@ static unsigned long run_ready(struct vdec_s *vdec, unsigned long mask)
 			(get_jiffies_64() - hevc->sc_start_time) * (1000/HZ));
 	}
 	if (vdec_stream_based(vdec)
-			&& pre_decode_buf_level != 0) {
+			&& pre_decode_buf_level != 0
+			&& !vdec->input.eos) {
 			u32 rp, wp, level;
 
 			rp = STBUF_READ(&vdec->vbuf, get_rp);
@@ -16156,7 +16157,8 @@ static unsigned long run_ready(struct vdec_s *vdec, unsigned long mask)
 			return 0;
 		}
 
-		if ((is_support_no_parser()) && (hevc->pre_parser_wr_ptr != 0) &&
+		if (!vdec->input.eos &&
+			(is_support_no_parser()) && (hevc->pre_parser_wr_ptr != 0) &&
 			(parser_wr_ptr == hevc->pre_parser_wr_ptr)) {
 				hevc_print(hevc, PRINT_FLAG_VDEC_DETAIL,
 					"%s: no stream data!\n", __func__);
