@@ -3360,8 +3360,10 @@ bool vdec_has_more_input(struct vdec_s *vdec)
 				wp = READ_VREG(VLD_MEM_VIFIFO_WP) | PREFIX_ADDR_MASK(stream_prefix_get());
 				return wp != STBUF_READ(&vdec->vbuf, get_wp);
 			} else {
+				struct vdec_s *owner = vdec->master ? vdec->master : vdec;
+
 				wp = READ_VREG(HEVC_STREAM_WR_PTR) | PREFIX_ADDR_MASK(stream_prefix_get());
-				return (wp & ~0x3) != (STBUF_READ(&vdec->vbuf, get_wp) & ~0x3);
+				return (wp & ~0x3) != (STBUF_READ(&owner->vbuf, get_wp) & ~0x3);
 			}
 		}
 	}
