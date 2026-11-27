@@ -260,6 +260,9 @@ static u32 rpm_expand = 1;
  */
 static u32 double_write_mode;
 
+/* a rewritten mv-hevc pair puts the right view above the left one */
+static u32 mvhevc_swap_views;
+
 /* triple_write_mode:
  * 0, no triple write;
  * 1, 1:1 ratio;
@@ -1472,6 +1475,9 @@ struct PIC_s {
 	int RefNum_L1;
 	int num_reorder_pic;
 	unsigned int stream_offset;
+	bool mvhevc_pair;
+	bool mvhevc_right_done;
+	bool mvhevc_swap;
 	unsigned char referenced;
 	unsigned char output_mark;
 	unsigned char recon_mark;
@@ -1981,6 +1987,8 @@ struct hevc_state_s {
 	void *v4l2_ctx;
 	bool v4l_params_parsed;
 	u32 mem_map_mode;
+	bool mvhevc_pair;
+	int mvhevc_poc_offset;
 	u32 performance_profile;
 	struct vdec_info *gvs;
 	bool ip_mode;
@@ -3365,6 +3373,84 @@ static struct PIC_s *get_pic_by_POC(struct hevc_state_s *hevc, int POC)
 	return ret_pic;
 }
 
+#define MVHEVC_EYE_H	1080
+#define MVHEVC_FP_GAP	45
+
+/*
+ * A rewritten mv-hevc stream keeps the POC of the left view and shifts the
+ * right view by the offset given with hevc_mv_pair. The right view follows
+ * its left view in decoding order, is not output itself and is written into
+ * the double write buffer of the left view below a frame packing gap, so one
+ * vframe carries a 1080p frame packing picture. mvhevc_swap_views puts the
+ * right view above the gap and the left view below it.
+ */
+static bool mvhevc_pair_on(struct hevc_state_s *hevc)
+{
+	int dw_mode = get_double_write_mode(hevc);
+	u32 rows;
+
+	if (!hevc->mvhevc_pair || (dw_mode != 1 && dw_mode != 4) || hevc->mem_map_mode ||
+	    is_dw_p010(hevc) || get_triple_write_mode(hevc))
+		return false;
+
+	if (hevc->pic_w / get_double_write_ratio(dw_mode) != 1920)
+		return false;
+
+	rows = hevc->pic_h / get_double_write_ratio(dw_mode);
+	return rows == MVHEVC_EYE_H || rows == ALIGN(MVHEVC_EYE_H, 16);
+}
+
+static u32 mvhevc_pair_stride(struct PIC_s *pic)
+{
+	return ALIGN(pic->width / get_double_write_ratio(pic->double_write_mode & 0xf), 64);
+}
+
+static struct PIC_s *mvhevc_pair_left(struct hevc_state_s *hevc, struct PIC_s *pic)
+{
+	struct PIC_s *left;
+
+	if (!hevc->mvhevc_pair)
+		return NULL;
+
+	left = get_pic_by_POC(hevc, pic->POC - hevc->mvhevc_poc_offset);
+	if (left && left->decode_idx == pic->decode_idx - 1)
+		return left;
+
+	return NULL;
+}
+
+/* a decoded right view marks its left view, whose buffer now holds both views */
+static bool mvhevc_pair_output(struct hevc_state_s *hevc, struct PIC_s *pic)
+{
+	struct PIC_s *left = mvhevc_pair_left(hevc, pic);
+
+	if (!left)
+		return true;
+
+	left->mvhevc_right_done = left->mvhevc_pair;
+	left->error_mark |= pic->error_mark;
+	return false;
+}
+
+/* the last luma row of the lower view reads the chroma row below its own rows */
+static void mvhevc_pair_fill_chroma(struct hevc_state_s *hevc, struct PIC_s *pic)
+{
+	u32 stride = mvhevc_pair_stride(pic);
+	u32 row = ((MVHEVC_EYE_H + MVHEVC_FP_GAP) >> 1) + (MVHEVC_EYE_H >> 1) - 1;
+	u8 *c;
+
+	if (vdec_secure(hw_to_vdec(hevc)))
+		return;
+
+	c = codec_mm_phys_to_virt(pic->dw_u_v_adr + row * stride);
+	if (!c)
+		return;
+
+	codec_mm_dma_flush(c, stride << 1, DMA_FROM_DEVICE);
+	memcpy(c + stride, c, stride);
+	codec_mm_dma_flush(c + stride, stride, DMA_TO_DEVICE);
+}
+
 static struct PIC_s *get_ref_pic_by_POC(struct hevc_state_s *hevc, int POC)
 {
 	int i;
@@ -3809,6 +3895,11 @@ static int cal_current_buf_size(struct hevc_state_s *hevc,
 
 			/*64k alignment*/
 		buf_size += ((mc_buffer_size_u_v_h << 12) * 3);
+		if (mvhevc_pair_on(hevc)) {
+			buf_size += ((mc_buffer_size_u_v_h << 12) * 3);
+			buf_size += ALIGN(ALIGN(pic_width / get_double_write_ratio(dw_mode), 64) *
+					  96, 0x1000);
+		}
 #ifdef P010_ENABLE
 		if (is_dw_p010(hevc)) { 	//double size mem for p010 mode
 			buf_size += ((mc_buffer_size_u_v_h << 12) * 3);
@@ -4126,6 +4217,7 @@ static int config_pic(struct hevc_state_s *hevc, struct PIC_s *pic)
 
 	pic->mc_canvas_y = pic->index;
 	pic->mc_canvas_u_v = pic->index;
+	pic->mvhevc_pair = false;
 	if (dw_mode & 0x10) {
 		pic->mc_y_adr = y_adr;
 		pic->mc_u_v_adr = y_adr + (dw_uv_size << 1);
@@ -4142,6 +4234,10 @@ static int config_pic(struct hevc_state_s *hevc, struct PIC_s *pic)
 	} else if (dw_mode && (dw_mode & 0x20) == 0) {
 		pic->dw_y_adr = y_adr;
 		pic->dw_u_v_adr = pic->dw_y_adr + (dw_uv_size << 1);
+		pic->mvhevc_pair = mvhevc_pair_on(hevc);
+		if (pic->mvhevc_pair)
+			pic->dw_u_v_adr = pic->dw_y_adr + (dw_uv_size << 2) +
+				ALIGN(hevc->pic_w / get_double_write_ratio(dw_mode), 64) * 64;
 	}
 #ifdef OW_TRIPLE_WRITE
 	if (tw_mode) {
@@ -4603,13 +4699,42 @@ static void set_pic_output_mark(struct hevc_state_s *hevc, struct PIC_s *pic)
 			}
 		}
 		if (pic->POC != INVALID_POC && !pic->ip_mode) {
-			pic->output_mark = 1;
-			if (support_no_output_of_prior_pics &&
+			pic->output_mark = mvhevc_pair_output(hevc, pic);
+			if (pic->output_mark && support_no_output_of_prior_pics &&
 				infer_no_output_prior_pics_flag(hevc))
 				pic->drop_flag = 1;
 		}
 		pic->recon_mark = 1;
 	}
+}
+
+/* keep a left view until its right view is decoded into the same buffer */
+static bool mvhevc_pair_hold(struct hevc_state_s *hevc, struct PIC_s *pic)
+{
+	if (!pic->mvhevc_pair || mvhevc_pair_left(hevc, pic))
+		return false;
+
+	return !pic->mvhevc_right_done && hevc->decode_idx <= pic->decode_idx + 2;
+}
+
+/* right views and left views without a decoded right view are not shown */
+static bool mvhevc_pair_drop(struct hevc_state_s *hevc, struct PIC_s *pic)
+{
+	if (!hevc->mvhevc_pair)
+		return false;
+
+	if (mvhevc_pair_left(hevc, pic))
+		return true;
+
+	if (!pic->mvhevc_pair || hevc->i_only)
+		return false;
+
+	if (pic->mvhevc_right_done)
+		return false;
+
+	hevc_print(hevc, H265_DEBUG_BUFMGR,
+		"mvhevc: drop poc %d without its right view\n", pic->POC);
+	return true;
 }
 
 static struct PIC_s *output_pic(struct hevc_state_s *hevc,
@@ -4717,6 +4842,8 @@ static struct PIC_s *output_pic(struct hevc_state_s *hevc,
 
 		if (pic_display && (pic_display->need_mmu_copy))
 			pic_display = NULL;
+		if (pic_display && flush_flag != 2 && mvhevc_pair_hold(hevc, pic_display))
+			pic_display = NULL;
 
 		if (pic_display) {
 			if ((num_pic_not_yet_display >
@@ -4815,6 +4942,7 @@ void output_pic_display(struct hevc_state_s *hevc, unsigned char flush_flag,
 				((hevc->ignore_bufmgr_error & 0x2) == 0)
 				&& (hevc->lcu_percentage_threshold == 0))
 				|| pic_display->nodisp_mark
+				|| mvhevc_pair_drop(hevc, pic_display)
 				|| (get_dbg_flag(hevc) &
 					H265_DEBUG_DISPLAY_CUR_FRAME)
 				|| (get_dbg_flag(hevc) &
@@ -6320,9 +6448,28 @@ static void config_sao_hw(struct hevc_state_s *hevc, union param_u *params)
 	int mc_buffer_size_u_v_h = 0;
 	struct PIC_s *cur_pic = hevc->cur_pic;
 	int dw_mode = get_double_write_mode(hevc);
+	dos_addr_t dw_y_adr = cur_pic->dw_y_adr;
+	dos_addr_t dw_u_v_adr = cur_pic->dw_u_v_adr;
 #ifdef OW_TRIPLE_WRITE
 	int tw_mode = get_triple_write_mode(hevc);
 #endif
+
+	if (cur_pic->mvhevc_pair) {
+		struct PIC_s *left = mvhevc_pair_left(hevc, cur_pic);
+		u32 stride = mvhevc_pair_stride(cur_pic);
+		bool lower = cur_pic->mvhevc_swap;
+
+		if (left && left->mvhevc_pair && left->dw_y_adr) {
+			dw_y_adr = left->dw_y_adr;
+			dw_u_v_adr = left->dw_u_v_adr;
+			lower = !left->mvhevc_swap;
+		}
+
+		if (lower) {
+			dw_y_adr += (MVHEVC_EYE_H + MVHEVC_FP_GAP) * stride;
+			dw_u_v_adr += ((MVHEVC_EYE_H + MVHEVC_FP_GAP) >> 1) * stride;
+		}
+	}
 
 	mc_buffer_size_u_v_h = calc_buffer_u_v_h_size(hevc->pic_w,
 		hevc->pic_h, get_double_write_ratio(dw_mode), lcu_size);
@@ -6389,7 +6536,7 @@ static void config_sao_hw(struct hevc_state_s *hevc, union param_u *params)
 	}
 	data32 = cur_pic->mc_y_adr;
 	if (dw_mode && ((dw_mode & 0x20) == 0))
-		WRITE_VREG(HEVC_SAO_Y_START_ADDR, cur_pic->dw_y_adr);
+		WRITE_VREG(HEVC_SAO_Y_START_ADDR, dw_y_adr);
 
 #ifdef OW_TRIPLE_WRITE
 	if (tw_mode)
@@ -6430,7 +6577,7 @@ static void config_sao_hw(struct hevc_state_s *hevc, union param_u *params)
 #ifdef LOSLESS_COMPRESS_MODE
 /*SUPPORT_10BIT*/
 	if (dw_mode && ((dw_mode & 0x20) == 0))
-		WRITE_VREG(HEVC_SAO_C_START_ADDR, cur_pic->dw_u_v_adr);
+		WRITE_VREG(HEVC_SAO_C_START_ADDR, dw_u_v_adr);
 #ifdef OW_TRIPLE_WRITE
 	if (tw_mode)
 		WRITE_VREG(HEVC_SAO_C_START_ADDR3, cur_pic->tw_u_v_adr);
@@ -6464,8 +6611,8 @@ static void config_sao_hw(struct hevc_state_s *hevc, union param_u *params)
 #ifdef LOSLESS_COMPRESS_MODE
 /*SUPPORT_10BIT*/
 	if (dw_mode && ((dw_mode & 0x20) == 0)) {
-		WRITE_VREG(HEVC_SAO_Y_WPTR, cur_pic->dw_y_adr);
-		WRITE_VREG(HEVC_SAO_C_WPTR, cur_pic->dw_u_v_adr);
+		WRITE_VREG(HEVC_SAO_Y_WPTR, dw_y_adr);
+		WRITE_VREG(HEVC_SAO_C_WPTR, dw_u_v_adr);
 	}
 #else
 	/* multi tile to do... */
@@ -6961,6 +7108,8 @@ static struct PIC_s *get_new_pic(struct hevc_state_s *hevc,
 		new_pic->referenced = 1;
 		new_pic->output_mark = 0;
 		new_pic->recon_mark = 0;
+		new_pic->mvhevc_right_done = false;
+		new_pic->mvhevc_swap = mvhevc_swap_views && !hevc->i_only;
 		new_pic->error_mark = 0;
 		new_pic->dis_mark = 0;
 		new_pic->nodisp_mark = 0;
@@ -7335,7 +7484,7 @@ static inline void hevc_pre_pic(struct hevc_state_s *hevc,
 				}
 			}
 			if (!pic->ip_mode)
-				pic->output_mark = 1;
+				pic->output_mark = mvhevc_pair_output(hevc, pic);
 			pic->recon_mark = 1;
 			pic->dis_mark = 1;
 			if (vdec->mvfrm) {
@@ -7497,13 +7646,18 @@ static void check_pic_decoded_error(struct hevc_state_s *hevc,
 			hevc->cur_pic->error_mark = 1;
 
 		if (hevc->cur_pic->error_mark) {
+			int prev_poc = hevc->iPrevPOC;
+
+			if (hevc->mvhevc_pair && prev_poc != INVALID_POC &&
+			    !mvhevc_pair_left(hevc, hevc->cur_pic))
+				prev_poc -= hevc->mvhevc_poc_offset;
 			if (get_dbg_flag(hevc) & H265_DEBUG_BUFMGR)
 				hevc_print(hevc, 0,
 					"cur lcu idx = %d, (total %d), set error_mark\n",
 					current_lcu_idx,
 					hevc->lcu_x_num*hevc->lcu_y_num);
 			if (((hevc->i_only & 0x4)  == 0) && hevc->cur_pic->POC && ( hevc->cur_pic->slice_type == 0)
-					&& ((hevc->cur_pic->POC + MAX_BUF_NUM) < hevc->iPrevPOC)) {
+					&& ((hevc->cur_pic->POC + MAX_BUF_NUM) < prev_poc)) {
 					hevc_print(hevc, 0,
 					"Flush.. num_reorder_pic %d  pic->POC %d  hevc->iPrevPOC %d\n",
 					hevc->sps_num_reorder_pics_0,hevc->cur_pic->POC ,hevc->iPrevPOC);
@@ -8907,6 +9061,8 @@ static void set_canvas(struct hevc_state_s *hevc, struct PIC_s *pic)
 			canvas_w = ALIGN(canvas_w, 64);
 		}
 		canvas_h = ALIGN(canvas_h, 32);
+		if (pic->mvhevc_pair)
+			canvas_h = (canvas_h << 1) + 64;
 
 		if (vdec->parallel_dec == 1) {
 			if (pic->y_canvas_index == -1)
@@ -10869,6 +11025,21 @@ static int post_video_frame(struct vdec_s *vdec, struct PIC_s *pic)
 			get_double_write_ratio(pic->double_write_mode & 0xf);
 		vf->height = vf->height /
 			get_double_write_ratio(pic->double_write_mode & 0xf);
+		if (pic->mvhevc_pair && !hevc->i_only) {
+			vf->height = (MVHEVC_EYE_H << 1) + MVHEVC_FP_GAP;
+			mvhevc_pair_fill_chroma(hevc, pic);
+#ifdef CONFIG_AMLOGIC_MEDIA_TVIN
+			vf->left_eye.start_x = 0;
+			vf->left_eye.start_y = 0;
+			vf->left_eye.width = vf->width;
+			vf->left_eye.height = MVHEVC_EYE_H;
+			vf->right_eye.start_x = 0;
+			vf->right_eye.start_y = MVHEVC_EYE_H + MVHEVC_FP_GAP;
+			vf->right_eye.width = vf->width;
+			vf->right_eye.height = MVHEVC_EYE_H;
+			vf->trans_fmt = TVIN_TFMT_3D_FP;
+#endif
+		}
 
 #ifdef OW_TRIPLE_WRITE
 		if (!pic->double_write_mode && pic->triple_write_mode) {
@@ -12445,7 +12616,7 @@ muti_output:
 						}
 					}
 
-					pic->output_mark = 1;
+					pic->output_mark = mvhevc_pair_output(hevc, pic);
 					pic->recon_mark = 1;
 					if (vdec->mvfrm) {
 						pic->frame_size =
@@ -12580,7 +12751,8 @@ force_output:
 						"first slice_type %x no_switch_dvlayer_count %x\n",
 						hevc->cur_pic->slice_type,
 						hevc->no_switch_dvlayer_count);
-				hevc->cur_pic->output_mark = 1;
+				hevc->cur_pic->output_mark =
+					mvhevc_pair_output(hevc, hevc->cur_pic);
 				goto  force_output;
 			}
 			vdec_schedule_work(&hevc->work);
@@ -17024,6 +17196,15 @@ static int ammvdec_h265_probe(struct platform_device *pdev)
 			hevc_print(hevc, 0, "dv dual layer\n");
 		}
 
+		if (get_config_int(pdata->config, "hevc_mv_pair",
+			&config_val) == 0 && config_val > 0 && config_val <= 0x10000) {
+			hevc->mvhevc_pair = true;
+			hevc->mvhevc_poc_offset = config_val;
+			if (pdata->sys_info)
+				hevc->vh265_amstream_dec_info = *pdata->sys_info;
+			hevc_print(hevc, 0, "mv-hevc view pairing\n");
+		}
+
 		if (get_config_int(pdata->config, "parm_metadata_config_flag",
 			&config_val) == 0) {
 			hevc->high_bandwidth_flag = config_val & VDEC_CFG_FLAG_HIGH_BANDWIDTH;
@@ -17781,6 +17962,9 @@ MODULE_PARM_DESC(buffer_mode, "\n buffer_mode\n");
 
 MEDIA_PARAM(double_write_mode, uint, 0664);
 MODULE_PARM_DESC(double_write_mode, "\n double_write_mode\n");
+
+module_param(mvhevc_swap_views, uint, 0664);
+MODULE_PARM_DESC(mvhevc_swap_views, "\n mvhevc_swap_views\n");
 
 #ifdef OW_TRIPLE_WRITE
 MEDIA_PARAM(triple_write_mode, uint, 0664);
