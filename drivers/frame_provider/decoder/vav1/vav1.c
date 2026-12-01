@@ -12450,10 +12450,19 @@ static int ammvdec_av1_probe(struct platform_device *pdev)
 	if (endian)
 		hw->endian = endian;
 
-	if (is_oversize(hw->max_pic_w, hw->max_pic_h)) {
+	if (is_oversize(hw->max_pic_w, hw->max_pic_h) &&
+		(get_format_max_resolution(VFORMAT_AV1) != RESOLUTION_4K ||
+		hw->max_pic_w <= 0 || hw->max_pic_h <= 0 ||
+		hw->max_pic_w > 8192 || hw->max_pic_h > 4608 ||
+		hw->max_pic_w * hw->max_pic_h > 2 * MAX_SIZE_4K)) {
 		av1_err(hw, 0, "over size: %dx%d, probe failed\n",
 			hw->max_pic_w, hw->max_pic_h);
 		return -1;
+	}
+	if (IS_8K_SIZE(hw->max_pic_w, hw->max_pic_h)) {
+		hw->double_write_mode = (hw->double_write_mode & 0x10000) | 4;
+		av1_print(hw, 0, "%dx%d, force double write 4\n",
+			hw->max_pic_w, hw->max_pic_h);
 	}
 	if (force_bufspec) {
 		hw->buffer_spec_index = force_bufspec & 0xf;
