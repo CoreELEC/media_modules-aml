@@ -1778,6 +1778,8 @@ static int amvdec_h264mvc_probe(struct platform_device *pdev)
 		return -ENOMEM;
 	buffer_spec1 = &buffer_spec0[MAX_BMMU_BUFFER_NUM];
 
+	vdec = pdata;
+
 	if (vh264mvc_init() < 0) {
 		pr_info("\namvdec_h264mvc init failed.\n");
 		kfree(gvs);
@@ -1791,8 +1793,6 @@ static int amvdec_h264mvc_probe(struct platform_device *pdev)
 	INIT_WORK(&error_wd_work, error_do_work);
 	INIT_WORK(&set_clk_work, vh264_mvc_set_clk);
 	spin_lock_init(&mvc_rp_lock);
-
-	vdec = pdata;
 
 	atomic_set(&vh264mvc_active, 1);
 
