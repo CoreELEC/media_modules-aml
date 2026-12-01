@@ -16833,6 +16833,11 @@ static struct codec_profile_t amvdec_mvhevc_profile = {
 	.profile = ""
 };
 
+static struct codec_profile_t amvdec_hevc_oversize_dw_profile = {
+	.name = "hevc_oversize_dw",
+	.profile = ""
+};
+
 static int __init amvdec_h265_driver_init_module(void)
 {
 	struct BuffInfo_s *p_buf_info;
@@ -16899,6 +16904,8 @@ static int __init amvdec_h265_driver_init_module(void)
 	    get_cpu_major_id() != AM_MESON_CPU_MAJOR_ID_S5 &&
 	    get_cpu_major_id() != AM_MESON_CPU_MAJOR_ID_T3X)
 		vcodec_profile_register(&amvdec_mvhevc_profile);
+	if (hevc_is_support_oversize_dw())
+		vcodec_profile_register(&amvdec_hevc_oversize_dw_profile);
 	INIT_REG_NODE_CONFIGS("media.decoder", &decoder_265_node,
 		"h265", h265_configs, CONFIG_FOR_RW);
 	vcodec_feature_register(VFORMAT_HEVC, 0);
