@@ -2227,6 +2227,17 @@ static int get_frame_mmu_map_size(void)
 	return (MAX_FRAME_4K_NUM * 4);
 }
 
+static bool hevc_is_support_oversize_dw(void)
+{
+	if (get_format_max_resolution(VFORMAT_HEVC) != RESOLUTION_4K)
+		return false;
+
+	if (is_meson_g12b_cpu())
+		return !is_meson_rev_a();
+
+	return get_cpu_major_id() >= AM_MESON_CPU_MAJOR_ID_SM1;
+}
+
 static enum ResResult is_oversize(int w, int h)
 {
 	enum ResResult ret = RES_RET_NORMAL;
@@ -2296,6 +2307,11 @@ static enum ResResult is_csd_valid(struct hevc_state_s *hevc, int w, int h) {
 		return RES_RET_ABNORMAL;
 
 	if (over_size == RES_RET_NORMAL)
+		return RES_RET_NORMAL;
+
+	if (hevc_is_support_oversize_dw() && IS_8K_SIZE(w, h) &&
+		w <= 8192 && h <= 4608 && w * h <= 2 * MAX_SIZE_4K &&
+		!(hevc->double_write_mode & 0x10))
 		return RES_RET_NORMAL;
 
 	if (over_size == RES_RET_OVERSIZE) {
@@ -12484,6 +12500,15 @@ force_output:
 				else
 					hevc->performance_profile = 0;
 				hevc_print(hevc, 0, "hevc->performance_profile %d\n", hevc->performance_profile);
+				if (ret_is_csd_valid == RES_RET_NORMAL &&
+					IS_8K_SIZE(hevc->pic_w, hevc->pic_h) &&
+					!(hevc->double_write_mode & 0x10) &&
+					(hevc->double_write_mode & 0xf) != 4) {
+					hevc->double_write_mode =
+						(hevc->double_write_mode & 0x10020) | 4;
+					hevc_print(hevc, 0, "%dx%d, force double write 4\n",
+						hevc->pic_w, hevc->pic_h);
+				}
 				if (hevc->pic_w == 0 || hevc->pic_h == 0
 					|| hevc->lcu_size == 0
 					|| ret_is_csd_valid != RES_RET_NORMAL
