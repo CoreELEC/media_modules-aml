@@ -813,6 +813,9 @@ static void vdec_stop_armrisc(int hw)
 			if (time_after(jiffies, timeout))
 				break;
 		}
+
+		if (vdec_on(VDEC_1))
+			amvdec_disable();
 	} else if (hw == VDEC_INPUT_TARGET_HEVC) {
 		WRITE_VREG(HEVC_MPSR, 0);
 		WRITE_VREG(HEVC_CPSR, 0);
