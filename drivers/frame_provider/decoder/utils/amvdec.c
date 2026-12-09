@@ -89,32 +89,11 @@ static void amvdec_pg_enable(bool enable)
 
 		AMVDEC_CLK_GATE_OFF(AMRISC);
 		timeout = jiffies + HZ / 100;
-
-		while (READ_VREG(MDEC_PIC_DC_STATUS) != 0) {
-			if (time_after(jiffies, timeout)) {
-				WRITE_VREG_BITS(MDEC_PIC_DC_CTRL, 1, 0, 1);
-				WRITE_VREG_BITS(MDEC_PIC_DC_CTRL, 0, 0, 1);
-				READ_VREG(MDEC_PIC_DC_STATUS);
-				READ_VREG(MDEC_PIC_DC_STATUS);
-				READ_VREG(MDEC_PIC_DC_STATUS);
+		while (READ_VREG(DCAC_DMA_CTRL) & 0x8000) {
+			if (time_after(jiffies, timeout))
 				break;
-			}
 		}
-
-		AMVDEC_CLK_GATE_OFF(MDEC_CLK_PIC_DC);
-		timeout = jiffies + HZ / 100;
-
-		while (READ_VREG(DBLK_STATUS) & 1) {
-			if (time_after(jiffies, timeout)) {
-				WRITE_VREG(DBLK_CTRL, 3);
-				WRITE_VREG(DBLK_CTRL, 0);
-				READ_VREG(DBLK_STATUS);
-				READ_VREG(DBLK_STATUS);
-				READ_VREG(DBLK_STATUS);
-				break;
-			}
-		}
-		AMVDEC_CLK_GATE_OFF(MDEC_CLK_DBLK);
+		AMVDEC_CLK_GATE_OFF(IQIDCT_CLK);
 		timeout = jiffies + HZ / 100;
 
 		while (READ_VREG(MC_STATUS0) & 1) {
@@ -129,11 +108,38 @@ static void amvdec_pg_enable(bool enable)
 		}
 		AMVDEC_CLK_GATE_OFF(MC_CLK);
 		timeout = jiffies + HZ / 100;
-		while (READ_VREG(DCAC_DMA_CTRL) & 0x8000) {
+
+		while (READ_VREG(MCW_DBLK_WRRSP_CNT) & (0xfff << 16)) {
 			if (time_after(jiffies, timeout))
 				break;
 		}
-		AMVDEC_CLK_GATE_OFF(IQIDCT_CLK);
+
+		timeout = jiffies + HZ / 100;
+		while (READ_VREG(DBLK_STATUS) & 1) {
+			if (time_after(jiffies, timeout)) {
+				WRITE_VREG(DBLK_CTRL, 3);
+				WRITE_VREG(DBLK_CTRL, 0);
+				READ_VREG(DBLK_STATUS);
+				READ_VREG(DBLK_STATUS);
+				READ_VREG(DBLK_STATUS);
+				break;
+			}
+		}
+		AMVDEC_CLK_GATE_OFF(MDEC_CLK_DBLK);
+		timeout = jiffies + HZ / 100;
+
+		while (READ_VREG(MDEC_PIC_DC_STATUS) != 0) {
+			if (time_after(jiffies, timeout)) {
+				WRITE_VREG_BITS(MDEC_PIC_DC_CTRL, 1, 0, 1);
+				WRITE_VREG_BITS(MDEC_PIC_DC_CTRL, 0, 0, 1);
+				READ_VREG(MDEC_PIC_DC_STATUS);
+				READ_VREG(MDEC_PIC_DC_STATUS);
+				READ_VREG(MDEC_PIC_DC_STATUS);
+				break;
+			}
+		}
+
+		AMVDEC_CLK_GATE_OFF(MDEC_CLK_PIC_DC);
 		/* AMVDEC_CLK_GATE_OFF(VLD_CLK); */
 	}
 }
