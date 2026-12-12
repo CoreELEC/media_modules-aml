@@ -150,6 +150,7 @@ static u32 stat;
 static u32 buf_size = 32 * 1024 * 1024;
 static u32 buf_offset;
 static u32 avi_flag;
+static u32 dts_stamps;
 static u32 unstable_pts_debug;
 static u32 unstable_pts;
 static u32 vvc1_ratio;
@@ -472,6 +473,12 @@ static int update_reference(struct vdec_vc1_hw_s *hw,	int index)
 		hw->ref_use[hw->refs[0]]--; 	//old ref0 unused
 		hw->refs[0] = hw->refs[1];
 		hw->refs[1] = index;
+		/* with decode stamps an anchor takes its releasing packet's decode time */
+		if (dts_stamps && !hw->held_released && hw->pics[index].pts_valid) {
+			hw->pics[hw->refs[0]].pts = hw->pics[index].pts;
+			hw->pics[hw->refs[0]].pts64 = hw->pics[index].pts64;
+			hw->pics[hw->refs[0]].pts_valid = 1;
+		}
 		/* a skip already showed the held anchor */
 		index = hw->held_released ? hw->vf_buf_num_used : hw->refs[0];
 	}
@@ -995,10 +1002,15 @@ static irqreturn_t vvc1_isr_thread_handler(int irq, void *dev_id)
 
 		if (pts_by_offset) {
 			offset = READ_VREG(VC1_OFFSET_REG);
-			if (pts_lookup_offset_us64(
+			if (dts_stamps)
+				ret = pts_pop_offset_us64(PTS_TYPE_VIDEO,
+					offset, &pts, &pts_us64);
+			else
+				ret = pts_lookup_offset_us64(
 					PTS_TYPE_VIDEO,
 					offset, &pts, &frame_size,
-					0, &pts_us64) == 0) {
+					0, &pts_us64);
+			if (ret == 0) {
 				hw->pics[hw->decoding_index].pts_valid = 1;
 				hw->pics[hw->decoding_index].pts = pts;
 				hw->pics[hw->decoding_index].pts64 = pts_us64;
@@ -1151,8 +1163,16 @@ static irqreturn_t vvc1_isr_thread_handler(int irq, void *dev_id)
 			/* a skipped P is the next anchor in display order */
 			while (hw->skips_pending) {
 				hw->skips_pending--;
+				if (pts_by_offset && dts_stamps)
+					ret = pts_pop_offset_us64(PTS_TYPE_VIDEO,
+						offset, &pts, &pts_us64);
 				if (hw->refs[0] == -1 || hw->held_released)
 					continue;
+				if (pts_by_offset && dts_stamps) {
+					hw->pics[hw->refs[1]].pts = pts;
+					hw->pics[hw->refs[1]].pts64 = pts_us64;
+					hw->pics[hw->refs[1]].pts_valid = !ret;
+				}
 				prepare_display_buf(hw, &hw->pics[hw->refs[1]]);
 				hw->held_released = true;
 			}
@@ -1612,6 +1632,8 @@ static void vvc1_local_init(bool is_reset)
 	vvc1_ratio = (vvc1_amstream_dec_info.ratio >> DISP_RATIO_ASPECT_RATIO_BIT);
 
 	avi_flag = (unsigned long) vvc1_amstream_dec_info.param & 0x01;
+	/* decode times of a stream that can reorder (KEYFRAME_PTS_ONLY) */
+	dts_stamps = ((unsigned long) vvc1_amstream_dec_info.param & 0x100) >> 8;
 
 	unstable_pts = (((unsigned long) vvc1_amstream_dec_info.param & 0x40) >> 6);
 	if (unstable_pts_debug == 1) {
