@@ -265,6 +265,8 @@ struct vdec_vc1_hw_s {
 	u32 pre_parser_wr_ptr;
 
 	s32 refs[2];
+	bool held_released;
+	u32 skips_pending;
 
 	s32 ref_use[FRAME_BUFFER_NUM_MAX];
 	s32 buf_use[FRAME_BUFFER_NUM_MAX];
@@ -470,8 +472,10 @@ static int update_reference(struct vdec_vc1_hw_s *hw,	int index)
 		hw->ref_use[hw->refs[0]]--; 	//old ref0 unused
 		hw->refs[0] = hw->refs[1];
 		hw->refs[1] = index;
-		index = hw->refs[0];
+		/* a skip already showed the held anchor */
+		index = hw->held_released ? hw->vf_buf_num_used : hw->refs[0];
 	}
+	hw->held_released = false;
 	vc1_print(0, VC1_DEBUG_DETAIL,"%s: hw->refs[0] = %d, hw->refs[1] = %d\n", __func__, hw->refs[0], hw->refs[1]);
 	return index;
 }
@@ -480,8 +484,8 @@ static int find_free_buffer(struct vdec_vc1_hw_s *hw)
 {
 	int i;
 
-	/* an interlaced picture takes two vframes */
-	if (kfifo_len(&newframe_q) < 2)
+	/* a picture and the held anchor at a skip can go out together, two vframes each */
+	if (kfifo_len(&newframe_q) < 4)
 		return INVALID_IDX;
 
 	for (i = 0; i < hw->vf_buf_num_used; i++) {
@@ -538,6 +542,8 @@ static int vvc1_config_buf(struct vdec_vc1_hw_s *hw)
 	hw->slot_buf[slot] = index;
 	hw->pics[index].slot = slot;
 	hw->target_outstanding = true;
+	/* skips are counted per bound decode: an abandoned binding drops its count */
+	hw->skips_pending = 0;
 	canvas1_info = (index2canvas(index) << 8) | slot;
 	vc1_print(0, VC1_DEBUG_DETAIL,"%s: decoding_index %d, buf_use %d, canvas1_info 0x%x\n",
 		__func__, index, hw->buf_use[hw->decoding_index], canvas1_info);
@@ -949,6 +955,9 @@ static irqreturn_t vvc1_isr_thread_handler(int irq, void *dev_id)
 		return IRQ_HANDLED;
 	} else if (status_reg == DECODE_STATUS_PIC_SKIPPED) {//PIC Skipped
 		vc1_print(0, VC1_DEBUG_DETAIL, "%s: PIC_SKIPPED picture_type invalid\n", __func__);
+		/* the ucode reports a skipped P before the BUFFEROUT of the picture before it */
+		if (hw->target_outstanding)
+			hw->skips_pending++;
 		WRITE_VREG(DECODE_STATUS, 0);
 		return IRQ_HANDLED;
 	} else if (status_reg == DECODE_STATUS_BUF_INVALID) {
@@ -1137,6 +1146,15 @@ static irqreturn_t vvc1_isr_thread_handler(int irq, void *dev_id)
 				} else {
 					vc1_print(0, VC1_DEBUG_DETAIL, "%s: drop buffer_index %d\n",	__func__, buffer_index);
 				}
+			}
+
+			/* a skipped P is the next anchor in display order */
+			while (hw->skips_pending) {
+				hw->skips_pending--;
+				if (hw->refs[0] == -1 || hw->held_released)
+					continue;
+				prepare_display_buf(hw, &hw->pics[hw->refs[1]]);
+				hw->held_released = true;
 			}
 
 			frame_dur = vvc1_amstream_dec_info.rate;
@@ -1613,11 +1631,13 @@ static void vvc1_local_init(bool is_reset)
 #endif
 
 	memset(&frm, 0, sizeof(frm));
+	hw->skips_pending = 0;
 
 	if (!is_reset) {
 		is_irq_cancel = false;
 		hw->refs[0] = -1;
 		hw->refs[1] = -1;
+		hw->held_released = false;
 		hw->throw_pb_flag = 1;
 		hw->vf_buf_num_used = FRAME_BUFFER_NUM_MAX;
 		hw->frame_width = 0;
