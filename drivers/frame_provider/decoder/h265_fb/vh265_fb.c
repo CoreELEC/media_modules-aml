@@ -471,7 +471,7 @@ static u32 buffer_mode_dbg = 0xffff0000;
 /**/
 /*
  *bit[1:0]PB_skip_mode: 0, start decoding at begin;
- *1, start decoding after first I;
+ *1, start decoding after first intact IRAP;
  *2, only decode and display none error picture;
  *3, start decoding and display after IDR,etc
  *bit[31:16] PB_skip_count_after_decoding (decoding but not display),
@@ -5209,8 +5209,9 @@ static void set_pic_output_mark(struct hevc_state_s *hevc, struct PIC_s *pic)
 {
 	if (pic) {
 		/*PB skip control */
-		if (pic->error_mark == 0 && hevc->PB_skip_mode == 1) {
-			/* start decoding after first I */
+		if (pic->error_mark == 0 && hevc->PB_skip_mode == 1 &&
+			pic->POC == hevc->m_pocRandomAccess) {
+			/* start decoding after first intact IRAP */
 			hevc->ignore_bufmgr_error |= 0x1;
 		}
 		if (hevc->ignore_bufmgr_error & 1) {
@@ -8128,9 +8129,10 @@ static inline void hevc_pre_pic(struct hevc_state_s *hevc,
 
 			/*PB skip control */
 			if (pic->error_mark == 0
-					&& hevc->PB_skip_mode == 1) {
+					&& hevc->PB_skip_mode == 1
+					&& pic->POC == hevc->m_pocRandomAccess) {
 				/* start decoding after
-				 *   first I
+				 *   first intact IRAP
 				 */
 				hevc->ignore_bufmgr_error |= 0x1;
 			}
@@ -8997,6 +8999,9 @@ static int hevc_slice_segment_header_process(struct hevc_state_s *hevc,
 #endif
 			/* prev pic */
 			hevc_pre_pic(hevc, pic);
+			/* a new sequence shows no damaged picture before an intact IRAP */
+			if (hevc->m_pocRandomAccess == MAX_INT && hevc->PB_skip_mode == 1)
+				hevc->ignore_bufmgr_error = 0;
 			/* the RASL pictures of an IRAP that starts a sequence are not output */
 			if (hevc->m_nalUnitType >= NAL_UNIT_CODED_SLICE_BLA &&
 				hevc->m_nalUnitType <= NAL_UNIT_CODED_SLICE_CRA) {
@@ -13438,13 +13443,6 @@ muti_output:
 				pic = get_pic_by_POC(hevc, decoded_poc);
 				if (pic && (pic->POC != INVALID_POC)) {
 					/*PB skip control */
-					if (pic->error_mark == 0
-							&& hevc->PB_skip_mode == 1) {
-						/* start decoding after
-						 *   first I
-						 */
-						hevc->ignore_bufmgr_error |= 0x1;
-					}
 					if (hevc->ignore_bufmgr_error & 1) {
 						if (hevc->PB_skip_count_after_decoding > 0) {
 							hevc->PB_skip_count_after_decoding--;
@@ -13729,8 +13727,6 @@ force_output:
 				hevc->pic_decoded_lcu_idx);
 			pic = get_pic_by_POC(hevc, hevc->curr_POC);
 			hevc->curr_POC = INVALID_POC;
-			/* add to fix RAP_B_Bossen_1 */
-			hevc->m_pocRandomAccess = MAX_INT;
 			hevc->m_associatedIRAPType = NAL_UNIT_INVALID;
 			hevc->m_pocCRA = 0;
 			if (support_no_output_of_prior_pics) {
@@ -13740,6 +13736,8 @@ force_output:
 				flush_output(hevc, pic);
 				clear_poc_flag(hevc);
 			}
+			/* add to fix RAP_B_Bossen_1 */
+			hevc->m_pocRandomAccess = MAX_INT;
 			hevc->first_slice_in_seq = true;
 			if (input_frame_based(vdec)) {
 				u32 shiftbyte = READ_VREG(HEVC_SHIFT_BYTE_COUNT);
