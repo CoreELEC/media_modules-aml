@@ -4647,7 +4647,8 @@ static struct PIC_s *output_pic(struct hevc_state_s *hevc,
 				fast_output_enable & 0x1) {
 				/*fast output for first I picture*/
 				pic->num_reorder_pic = 0;
-				if (vdec->master || vdec->slave)
+				if ((vdec->master || vdec->slave) &&
+					flush_flag == 1)
 					pic_display = pic;
 				first_pic_flag = 1;
 				hevc->first_output_poc = pic->POC;
