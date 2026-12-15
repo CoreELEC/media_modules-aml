@@ -5033,9 +5033,16 @@ static int ref_pic_error_handle(struct hevc_state_s *hevc)
 	if (hevc->error_handle_mode == 2) {
 		for (i = 0; i < MAX_REF_PIC_NUM; i++) {
 			tmp_pic = hevc->m_PIC[i];
+			/* only a decoded picture of this sequence, view and size can stand in */
 			if ((tmp_pic == NULL)
 				|| (tmp_pic->index == -1)
-				|| (tmp_pic->BUF_index == -1))
+				|| (tmp_pic->BUF_index == -1)
+				|| (tmp_pic->POC == INVALID_POC)
+				|| (tmp_pic->dis_mark == 0)
+				|| (tmp_pic->width != hevc->pic_w)
+				|| (tmp_pic->height != hevc->pic_h)
+				|| (hevc->mvhevc_pair &&
+				abs(tmp_pic->POC - pic->POC) >= hevc->mvhevc_poc_offset / 2))
 				continue;
 
 			if ((tmp_pic->POC < pic->POC)
@@ -5053,8 +5060,11 @@ static int ref_pic_error_handle(struct hevc_state_s *hevc)
 	}
 
 	for (i = 0; i < pic->RefNum_L0; i++) {
-		tmp_pic = get_ref_pic_by_POC(hevc, pic->m_aiRefPOCList0[pic->slice_idx][i]);
-		if (tmp_pic == NULL) {
+		tmp_pic = get_pic_by_POC(hevc, pic->m_aiRefPOCList0[pic->slice_idx][i]);
+		if ((tmp_pic == NULL)
+			|| (tmp_pic->dis_mark == 0)
+			|| (tmp_pic->width != hevc->pic_w)
+			|| (tmp_pic->height != hevc->pic_h)) {
 			pic->error_mark = 1;
 			if (hevc->error_handle_mode == 1) {
 				l0_num++;
@@ -5083,8 +5093,11 @@ static int ref_pic_error_handle(struct hevc_state_s *hevc)
 	}
 
 	for (i = 0; i < pic->RefNum_L1; i++) {
-		tmp_pic = get_ref_pic_by_POC(hevc, pic->m_aiRefPOCList1[pic->slice_idx][i]);
-		if (tmp_pic == NULL) {
+		tmp_pic = get_pic_by_POC(hevc, pic->m_aiRefPOCList1[pic->slice_idx][i]);
+		if ((tmp_pic == NULL)
+			|| (tmp_pic->dis_mark == 0)
+			|| (tmp_pic->width != hevc->pic_w)
+			|| (tmp_pic->height != hevc->pic_h)) {
 			pic->error_mark = 1;
 			if (hevc->error_handle_mode == 1) {
 				l1_num++;
@@ -6978,6 +6991,9 @@ static void flush_output(struct hevc_state_s *hevc, struct PIC_s *pic)
 		if (pic->POC != INVALID_POC && !pic->ip_mode)
 			pic->output_mark = mvhevc_pair_output(hevc, pic);
 		pic->recon_mark = 1;
+		/* a skipped picture has no decoded_poc */
+		if (pic->POC == hevc->decoded_poc)
+			pic->dis_mark = 1;
 	}
 
 	hevc_print(hevc, H265_DEBUG_BUFMGR, "start flush output\n");
@@ -7264,6 +7280,7 @@ static inline void hevc_pre_pic(struct hevc_state_s *hevc,
 			pic = get_pic_by_POC(hevc, decoded_poc);
 
 		flush_output(hevc, pic);
+		clear_poc_flag(hevc);
 		hevc->res_change = false;
 	}
 
