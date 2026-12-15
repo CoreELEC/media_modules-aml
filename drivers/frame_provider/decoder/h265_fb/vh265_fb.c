@@ -5943,9 +5943,14 @@ static int ref_pic_error_handle(struct hevc_state_s *hevc)
 	if (hevc->error_handle_mode == 2) {
 		for (i = 0; i < MAX_REF_PIC_NUM; i++) {
 			tmp_pic = hevc->m_PIC[i];
+			/* only a decoded picture of this sequence and size can stand in */
 			if ((tmp_pic == NULL)
 				|| (tmp_pic->index == -1)
-				|| (tmp_pic->BUF_index == -1))
+				|| (tmp_pic->BUF_index == -1)
+				|| (tmp_pic->POC == INVALID_POC)
+				|| (tmp_pic->dis_mark == 0)
+				|| (tmp_pic->width != hevc->pic_w)
+				|| (tmp_pic->height != hevc->pic_h))
 				continue;
 
 			if ((tmp_pic->POC < pic->POC)
@@ -5963,8 +5968,11 @@ static int ref_pic_error_handle(struct hevc_state_s *hevc)
 	}
 
 	for (i = 0; i < pic->RefNum_L0; i++) {
-		tmp_pic = get_ref_pic_by_POC(hevc, pic->m_aiRefPOCList0[pic->slice_idx][i]);
-		if (tmp_pic == NULL) {
+		tmp_pic = get_pic_by_POC(hevc, pic->m_aiRefPOCList0[pic->slice_idx][i]);
+		if ((tmp_pic == NULL)
+			|| (tmp_pic->dis_mark == 0)
+			|| (tmp_pic->width != hevc->pic_w)
+			|| (tmp_pic->height != hevc->pic_h)) {
 			pic->error_mark = 1;
 			if (hevc->error_handle_mode == 1) {
 				l0_num++;
@@ -5993,8 +6001,11 @@ static int ref_pic_error_handle(struct hevc_state_s *hevc)
 	}
 
 	for (i = 0; i < pic->RefNum_L1; i++) {
-		tmp_pic = get_ref_pic_by_POC(hevc, pic->m_aiRefPOCList1[pic->slice_idx][i]);
-		if (tmp_pic == NULL) {
+		tmp_pic = get_pic_by_POC(hevc, pic->m_aiRefPOCList1[pic->slice_idx][i]);
+		if ((tmp_pic == NULL)
+			|| (tmp_pic->dis_mark == 0)
+			|| (tmp_pic->width != hevc->pic_w)
+			|| (tmp_pic->height != hevc->pic_h)) {
 			pic->error_mark = 1;
 			if (hevc->error_handle_mode == 1) {
 				l1_num++;
@@ -7866,6 +7877,10 @@ static void interlace_clear_no_pair_pic(struct hevc_state_s *hevc)
 static void flush_output(struct hevc_state_s *hevc, struct PIC_s *pic)
 {
 	set_pic_output_mark(hevc, pic);
+	/* a skipped picture has no decoded_poc */
+	if (pic && pic->POC == hevc->decoded_poc)
+		pic->dis_mark = 1;
+
 	hevc_print(hevc, H265_DEBUG_BUFMGR, "start flush output\n");
 	output_pic_display(hevc, 2, false, false);
 	clear_referenced_flag(hevc);
@@ -8177,6 +8192,7 @@ static inline void hevc_pre_pic(struct hevc_state_s *hevc,
 			set_prior_pics_no_show(hevc, NULL);
 		}
 		flush_output(hevc, pic);
+		clear_poc_flag(hevc);
 	}
 }
 
@@ -16421,7 +16437,7 @@ int find_near_pic_index(struct hevc_state_s *hevc, PIC_t* cur_pic)
 	struct PIC_s *tmp_pic = NULL;
 	u32 f_diff = 0xffffffff;
 	u32 b_diff = 0xffffffff;
-	u32 max_diff = 0;
+	int max_decode_idx = -1;
 	int f_index = -1;
 	int b_index = -1;
 	int max_index = -1;
@@ -16451,9 +16467,10 @@ int find_near_pic_index(struct hevc_state_s *hevc, PIC_t* cur_pic)
 			b_index = i;
 		}
 
-		if ((cur_pic->POC < tmp_pic->POC)
-			&& ((tmp_pic->POC - cur_pic->POC) > max_diff)) {
-			max_diff = tmp_pic->POC - cur_pic->POC;
+		/* the pictures before an IDR or BLA have no POC */
+		if ((tmp_pic->decode_idx < cur_pic->decode_idx)
+			&& (tmp_pic->decode_idx > max_decode_idx)) {
+			max_decode_idx = tmp_pic->decode_idx;
 			max_index = i;
 		}
 	}
