@@ -8050,6 +8050,12 @@ static int hevc_slice_segment_header_process(struct hevc_state_s *hevc,
 				return -1;
 			}
 		} else {
+			/* a picture without its first slice has no buffer */
+			if (hevc->slice_count == 0) {
+				hevc->curr_POC = hevc->iPrevPOC;
+				hevc->cur_pic = NULL;
+				return 4;
+			}
 			if (get_dbg_flag(hevc) & H265_DEBUG_HAS_AUX_IN_SLICE) {
 #ifdef CONFIG_AMLOGIC_MEDIA_ENHANCEMENT_DOLBYVISION
 				if (vdec->master == NULL &&
@@ -12671,7 +12677,6 @@ force_output:
 			hevc_print(hevc, PRINT_FLAG_VDEC_STATUS,
 				"%s, bufmgr ret %d skip, DEC_RESULT_DONE\n",
 				__func__, ret);
-			hevc->decoded_poc = INVALID_POC;
 			hevc->decoding_pic = NULL;
 			hevc->dec_result = DEC_RESULT_DONE;
 			if ((hevc->new_pic) && (hevc->cur_pic != NULL)) {
@@ -15665,6 +15670,7 @@ static void run(struct vdec_s *vdec, unsigned long mask,
 	if (get_dbg_flag(hevc) & H265_DEBUG_BUFMGR_MORE)
 		dump_pic_list(hevc);
 	backup_decode_state(hevc);
+	hevc->slice_count = 0;
 
 	hevc->timeout_flag = TIMEOUT_INIT;
 	start_process_time(hevc);
@@ -15676,7 +15682,6 @@ static void run(struct vdec_s *vdec, unsigned long mask,
 	amhevc_start();
 	vdec_profile(hw_to_vdec(hevc), VDEC_PROFILE_DECODER_START, CORE_MASK_HEVC);
 	hevc->stat |= STAT_VDEC_RUN;
-	hevc->slice_count = 0;
 	ATRACE_COUNTER(hevc->trace.decode_time_name, DECODER_RUN_END);
 }
 
