@@ -5938,7 +5938,7 @@ static int ref_pic_error_handle(struct hevc_state_s *hevc)
 	if (pic == NULL)
 		return 0;
 
-	if ((hevc->PB_skip_mode != 0) || (pic->slice_type == I_SLICE))
+	if (((hevc->ignore_bufmgr_error & 0x1) == 0) || (pic->slice_type == I_SLICE))
 		return 0;
 
 	if (hevc->error_handle_mode == 2) {
@@ -9283,7 +9283,7 @@ static int hevc_slice_segment_header_process(struct hevc_state_s *hevc,
 	if ((hevc->MaxNumMergeCand > 5) || (hevc->MaxNumMergeCand < 1)) {
 		hevc_print(hevc, H265_DEBUG_BUFMGR, "five_minus_max_num_merge_cand(%d) is Error\n",
 			rpm_param->p.five_minus_max_num_merge_cand);
-		if (hevc->nal_skip_policy == 0) {
+		if (hevc->ignore_bufmgr_error & 0x1) {
 			hevc->MaxNumMergeCand = 5;
 		} else {
 			return 5;
@@ -11063,7 +11063,8 @@ static struct vframe_s *vh265_vf_get(void *op_arg)
 			}
 		}
 
-		if ((pic->drop_flag) || (pic->error_mark && (hevc->PB_skip_mode != 0))) {
+		if ((pic->drop_flag) || (pic->error_mark &&
+			((hevc->ignore_bufmgr_error & 0x2) == 0))) {
 			vh265_vf_put(vf, vdec);
 			return NULL;
 		}
