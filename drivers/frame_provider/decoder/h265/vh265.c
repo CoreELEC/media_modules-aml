@@ -7194,9 +7194,9 @@ static inline void hevc_pre_pic(struct hevc_state_s *hevc,
 		hevc->decoded_poc = INVALID_POC;
 	}
 #endif
-	if (hevc->m_nalUnitType != NAL_UNIT_CODED_SLICE_IDR
-			&& hevc->m_nalUnitType !=
-			NAL_UNIT_CODED_SLICE_IDR_N_LP && hevc->res_change != true) {
+	if ((hevc->m_nalUnitType < NAL_UNIT_CODED_SLICE_BLA
+			|| hevc->m_nalUnitType >
+			NAL_UNIT_CODED_SLICE_IDR_N_LP) && hevc->res_change != true) {
 
 		pic = get_pic_by_POC(hevc, decoded_poc);
 		if (pic && (pic->POC != INVALID_POC)) {
@@ -7246,9 +7246,9 @@ static inline void hevc_pre_pic(struct hevc_state_s *hevc,
 		}
 	} else {
 		if (get_dbg_flag(hevc) & H265_DEBUG_BUFMGR) {
-			if (hevc->m_nalUnitType == NAL_UNIT_CODED_SLICE_IDR
-				|| hevc->m_nalUnitType ==NAL_UNIT_CODED_SLICE_IDR_N_LP)
-				hevc_print(hevc, H265_DEBUG_BUFMGR, "[BM] current pic is IDR, ");
+			if (hevc->m_nalUnitType >= NAL_UNIT_CODED_SLICE_BLA
+				&& hevc->m_nalUnitType <= NAL_UNIT_CODED_SLICE_IDR_N_LP)
+				hevc_print(hevc, H265_DEBUG_BUFMGR, "[BM] current pic is IDR or BLA, ");
 			else
 				hevc_print(hevc, H265_DEBUG_BUFMGR, "[BM] res change, ");
 			hevc_print(hevc, H265_DEBUG_BUFMGR, "clear referenced flag of all buffers\n");
