@@ -1618,6 +1618,7 @@ struct PIC_s {
 #endif
 	unsigned char error_mark;
 	unsigned char dis_mark;
+	unsigned char nodisp_mark;
 	int slice_idx;
 	int *m_aiRefPOCListData;
 	int **m_aiRefPOCList0;
@@ -2983,8 +2984,13 @@ static void dump_log(struct hevc_state_s *hevc)
 static unsigned char is_skip_decoding(struct hevc_state_s *hevc,
 		struct PIC_s *pic)
 {
+	struct vdec_s *vdec = hw_to_vdec(hevc);
+
 	if (pic->error_mark
 		&& ((hevc->ignore_bufmgr_error & 0x1) == 0))
+		return 1;
+	/* dual layer decodes these as well, a skip puts the layers out of step */
+	if (pic->nodisp_mark && !vdec->master && !vdec->slave)
 		return 1;
 	return 0;
 }
@@ -5423,6 +5429,7 @@ void output_pic_display(struct hevc_state_s *hevc, unsigned char flush_flag,
 			if ((pic_display->error_mark &&
 				((hevc->ignore_bufmgr_error & 0x2) == 0)
 				&& (hevc->lcu_percentage_threshold == 0))
+				|| pic_display->nodisp_mark
 				|| (get_dbg_flag(hevc) &
 					H265_DEBUG_DISPLAY_CUR_FRAME)
 				|| (get_dbg_flag(hevc) &
@@ -7733,6 +7740,9 @@ static struct PIC_s *get_new_pic(struct hevc_state_s *hevc,
 		new_pic->recon_mark = 0;
 		new_pic->error_mark = 0;
 		new_pic->dis_mark = 0;
+		new_pic->nodisp_mark = hevc->m_pocRandomAccess != -MAX_INT &&
+			(hevc->m_nalUnitType == NAL_UNIT_CODED_SLICE_RASL_N ||
+			hevc->m_nalUnitType == NAL_UNIT_CODED_SLICE_TFD);
 		new_pic->sei_present_flag = 0;
 		new_pic->delay_output_mark = 0;
 		new_pic->need_mmu_copy = 0;
@@ -8785,6 +8795,9 @@ static int hevc_slice_segment_header_process(struct hevc_state_s *hevc,
 			hevc->pic_h = rpm_param->p.pic_height_in_luma_samples;
 			hevc->frame_width = hevc->pic_w;
 			hevc->frame_height = hevc->pic_h;
+			/* a new sequence, also if this header is parsed again */
+			hevc->m_pocRandomAccess = MAX_INT;
+			hevc->m_pocRandomAccess_bak = MAX_INT;
 #ifdef LOSLESS_COMPRESS_MODE
 			if ((get_double_write_mode(hevc) & 0x10) == 0) {
 #ifdef NEW_FB_CODE
@@ -8972,6 +8985,17 @@ static int hevc_slice_segment_header_process(struct hevc_state_s *hevc,
 #endif
 			/* prev pic */
 			hevc_pre_pic(hevc, pic);
+			/* the RASL pictures of an IRAP that starts a sequence are not output */
+			if (hevc->m_nalUnitType >= NAL_UNIT_CODED_SLICE_BLA &&
+				hevc->m_nalUnitType <= NAL_UNIT_CODED_SLICE_CRA) {
+				if (hevc->m_nalUnitType != NAL_UNIT_CODED_SLICE_CRA ||
+					hevc->m_pocRandomAccess == MAX_INT ||
+					(hevc->PB_skip_mode == 1 &&
+					(hevc->ignore_bufmgr_error & 0x1) == 0))
+					hevc->m_pocRandomAccess = hevc->curr_POC;
+				else
+					hevc->m_pocRandomAccess = -MAX_INT;
+			}
 			/*
 			 *update referenced of old pictures
 			 *(cur_pic->referenced is 1 and not updated)
@@ -9083,39 +9107,6 @@ static int hevc_slice_segment_header_process(struct hevc_state_s *hevc,
 		}
 		if (get_dbg_flag(hevc) & H265_DEBUG_BUFMGR_MORE)
 			dump_pic_list(hevc);
-	}
-
-	/* skip RASL pictures after CRA/BLA pictures */
-	if (hevc->m_pocRandomAccess == MAX_INT) {/* first picture */
-		if (hevc->m_nalUnitType == NAL_UNIT_CODED_SLICE_CRA ||
-			hevc->m_nalUnitType == NAL_UNIT_CODED_SLICE_BLA
-			|| hevc->m_nalUnitType ==
-			NAL_UNIT_CODED_SLICE_BLANT
-			|| hevc->m_nalUnitType ==
-			NAL_UNIT_CODED_SLICE_BLA_N_LP)
-			hevc->m_pocRandomAccess = hevc->curr_POC;
-		else
-			hevc->m_pocRandomAccess = -MAX_INT;
-	} else if (hevc->m_nalUnitType == NAL_UNIT_CODED_SLICE_BLA
-			|| hevc->m_nalUnitType ==
-			NAL_UNIT_CODED_SLICE_BLANT
-			|| hevc->m_nalUnitType ==
-			NAL_UNIT_CODED_SLICE_BLA_N_LP)
-			hevc->m_pocRandomAccess = hevc->curr_POC;
-	else if ((hevc->curr_POC < hevc->m_pocRandomAccess) &&
-			((hevc->nal_skip_policy >= 3) || support_no_output_of_prior_pics) &&
-			(hevc->m_nalUnitType ==
-			NAL_UNIT_CODED_SLICE_RASL_N ||
-			hevc->m_nalUnitType ==
-			NAL_UNIT_CODED_SLICE_TFD)) {	/* skip */
-			if (get_dbg_flag(hevc)) {
-				hevc_print(hevc, 0,
-				"RASL picture with POC %d < %d ",
-				hevc->curr_POC, hevc->m_pocRandomAccess);
-				hevc_print(hevc, 0,
-					"RandomAccess point POC), skip it\n");
-			}
-			return 1;
 	}
 
 	/* checking if picture should be skipped because of association with a previous BLA picture */
@@ -13613,7 +13604,6 @@ force_output:
 					el_pic = get_pic_by_POC(hevc_el,
 						hevc_el->curr_POC);
 					hevc_el->curr_POC = INVALID_POC;
-					hevc_el->m_pocRandomAccess = MAX_INT;
 					flush_output(hevc_el, el_pic);
 					hevc_el->decoded_poc = INVALID_POC; /*
 					already call flush_output*/
