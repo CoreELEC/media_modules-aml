@@ -437,10 +437,13 @@ static int vvc1_config_ref_buf(struct vdec_vc1_hw_s *hw)
 			WRITE_VREG(ANC1_CANVAS_REG, index2canvas(hw->refs[0]));
 		}
 	} else {
-		if (hw->refs[0] == -1) {
+		/* a skip since the last coded anchor repeats refs[1] */
+		s32 fwd = hw->held_released ? hw->refs[1] : hw->refs[0];
+
+		if (fwd == -1) {
 			WRITE_VREG(ANC0_CANVAS_REG, 0xffffffff);
 		} else {
-			WRITE_VREG(ANC0_CANVAS_REG, index2canvas(hw->refs[0]));
+			WRITE_VREG(ANC0_CANVAS_REG, index2canvas(fwd));
 		}
 
 		if (hw->refs[1] == -1) {
