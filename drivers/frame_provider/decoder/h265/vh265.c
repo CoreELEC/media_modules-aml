@@ -10436,7 +10436,7 @@ static int vh265_event_cb(int type, void *data, void *op_arg)
 #ifdef CONFIG_AMLOGIC_MEDIA_ENHANCEMENT_DOLBYVISION
 	else if (type & VFRAME_EVENT_RECEIVER_DOLBY_BYPASS_EL) {
 		if ((force_bypass_dvenl & 0x80000000) == 0) {
-			hevc_print(hevc, 0,
+			hevc_print(hevc, H265_DEBUG_DV,
 			"%s: VFRAME_EVENT_RECEIVER_DOLBY_BYPASS_EL\n",
 			__func__);
 			hevc->bypass_dvenl_enable = 1;
