@@ -11996,6 +11996,14 @@ force_output:
 				hevc->switch_dvlayer_flag = 1;
 				hevc->no_switch_dvlayer_count = 0;
 				hevc_el->start_parser_type = next_parser_type;
+				/*
+				 * The first picture is output below, before the
+				 * slave starts on its enhancement: say now that
+				 * there is one, or it is shown without.
+				 */
+				if (hevc->cur_pic &&
+					(!hevc->bypass_dvenl || dolby_meta_with_el))
+					hevc->cur_pic->dv_enhance_exist = 1;
 				if (hevc->cur_pic)
 					hevc_print(hevc, H265_DEBUG_DV,
 						"switch (poc %d) to el\n",
