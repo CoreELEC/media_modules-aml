@@ -2069,26 +2069,34 @@ static void vdec_sync_input_write(struct vdec_s *vdec)
 
 	if (vdec->input.target == VDEC_INPUT_TARGET_VLD) {
 		if (is_support_no_parser()) {
-			if (!vdec->master) {
-				WRITE_VREG(VLD_MEM_VIFIFO_WP,
-					STBUF_READ(&vdec->vbuf, get_wp));
-			} else {
+			/*
+			 * A slave reads its master's buffer, from a context the
+			 * master saved. The write pointer in it is as old as the
+			 * save: without this the slave stops there for good,
+			 * however much has been written since.
+			 */
+			if (vdec->master)
 				STBUF_WRITE(&vdec->vbuf, set_wp,
 					STBUF_READ(&vdec->master->vbuf, get_wp));
-			}
+			WRITE_VREG(VLD_MEM_VIFIFO_WP,
+				STBUF_READ(&vdec->vbuf, get_wp));
 		} else {
 			WRITE_VREG(VLD_MEM_VIFIFO_WP,
 				STBUF_READ(&vdec->vbuf, get_wp));
 		}
 	} else if (vdec->input.target == VDEC_INPUT_TARGET_HEVC) {
 		if (is_support_no_parser()) {
-			if (!vdec->master) {
-				WRITE_VREG(HEVC_STREAM_WR_PTR,
-					STBUF_READ(&vdec->vbuf, get_wp));
-			} else {
+			/*
+			 * A slave reads its master's buffer, from a context the
+			 * master saved. The write pointer in it is as old as the
+			 * save: without this the slave stops there for good,
+			 * however much has been written since.
+			 */
+			if (vdec->master)
 				STBUF_WRITE(&vdec->vbuf, set_wp,
 					STBUF_READ(&vdec->master->vbuf, get_wp));
-			}
+			WRITE_VREG(HEVC_STREAM_WR_PTR,
+				STBUF_READ(&vdec->vbuf, get_wp));
 		} else {
 			WRITE_VREG(HEVC_STREAM_WR_PTR,
 				STBUF_READ(&vdec->vbuf, get_wp));
