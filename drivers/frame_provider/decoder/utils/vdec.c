@@ -2088,6 +2088,9 @@ static void vdec_sync_input_write(struct vdec_s *vdec)
 			} else {
 				STBUF_WRITE(&vdec->vbuf, set_wp,
 					STBUF_READ(&vdec->master->vbuf, get_wp));
+				/* the register still holds the master's last run */
+				WRITE_VREG(HEVC_STREAM_WR_PTR,
+					STBUF_READ(&vdec->vbuf, get_wp));
 			}
 		} else {
 			WRITE_VREG(HEVC_STREAM_WR_PTR,
@@ -2657,8 +2660,10 @@ bool vdec_has_more_input(struct vdec_s *vdec)
 			return READ_VREG(VLD_MEM_VIFIFO_WP) !=
 				STBUF_READ(&vdec->vbuf, get_wp);
 		else {
+			struct vdec_s *owner = vdec->master ? vdec->master : vdec;
+
 			return (READ_VREG(HEVC_STREAM_WR_PTR) & ~0x3) !=
-				(STBUF_READ(&vdec->vbuf, get_wp) & ~0x3);
+				(STBUF_READ(&owner->vbuf, get_wp) & ~0x3);
 		}
 	}
 }

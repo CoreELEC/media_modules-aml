@@ -1680,6 +1680,8 @@ struct hevc_state_s {
 	unsigned char start_decoding_flag;
 	unsigned char rps_set_id;
 	unsigned char eos;
+	/* this run found the input empty with nothing left to fetch */
+	bool input_ended;
 	int pic_decoded_lcu_idx;
 	u8 over_decode;
 	u8 empty_flag;
@@ -2724,8 +2726,7 @@ static void backup_decode_state(struct hevc_state_s *hevc)
 
 static void restore_decode_state(struct hevc_state_s *hevc)
 {
-	struct vdec_s *vdec = hw_to_vdec(hevc);
-	if (!vdec_has_more_input(vdec)) {
+	if (hevc->input_ended) {
 		hevc->pic_decoded_lcu_idx =
 			READ_VREG(HEVC_PARSER_LCU_START) & 0xffffff;
 		return;
@@ -7451,6 +7452,16 @@ static void check_pic_decoded_error(struct hevc_state_s *hevc,
 	}
 }
 
+static void end_layer(struct hevc_state_s *hevc)
+{
+	struct PIC_s *pic;
+
+	hevc->eos = 1;
+	check_pic_decoded_error(hevc, hevc->pic_decoded_lcu_idx);
+	pic = get_pic_by_POC(hevc, hevc->curr_POC);
+	flush_output(hevc, pic);
+}
+
 /* only when we decoded one field or one frame,
 we can call this function to get qos info*/
 static void get_picture_qos_info(struct hevc_state_s *hevc)
@@ -11765,6 +11776,7 @@ static irqreturn_t vh265_isr_thread_fn(int irq, void *data)
 					(data_resend_policy & 0x1)) {
 					hevc->dec_result = DEC_RESULT_AGAIN;
 					amhevc_stop();
+					hevc->input_ended = !vdec_has_more_input(vdec);
 					restore_decode_state(hevc);
 				} else
 					hevc->dec_result = DEC_RESULT_GET_DATA;
@@ -11797,6 +11809,7 @@ static irqreturn_t vh265_isr_thread_fn(int irq, void *data)
 			} else {
 				hevc->dec_result = DEC_RESULT_AGAIN;
 				amhevc_stop();
+				hevc->input_ended = !vdec_has_more_input(vdec);
 				restore_decode_state(hevc);
 			}
 
@@ -11969,9 +11982,6 @@ muti_output:
 						hevc->cur_pic->error_mark = 1;
 				}
 
-#ifdef CONFIG_AMLOGIC_MEDIA_ENHANCEMENT_DOLBYVISION
-force_output:
-#endif
 				output_pic_display(hevc, 1, true);
 			}
 			ATRACE_COUNTER(hevc->trace.decode_time_name, DECODER_ISR_THREAD_EDN);
@@ -12055,13 +12065,25 @@ force_output:
 			amhevc_stop();
 			if (aux_data_is_available(hevc))
 				dolby_get_meta(hevc);
-			if(hevc->cur_pic && hevc->cur_pic->slice_type == 2 &&
-				hevc->vf_pre_count == 0) {
-				hevc_print(hevc, 0,
-						"first slice_type %x no_switch_dvlayer_count %x\n",
-						hevc->cur_pic->slice_type,
-						hevc->no_switch_dvlayer_count);
-				goto  force_output;
+			if (dec_status == HEVC_FIND_NEXT_PIC_NAL) {
+				if (hevc->cur_pic && hevc->cur_pic->slice_type == 2 &&
+					hevc->vf_pre_count == 0) {
+					hevc_print(hevc, 0,
+							"first slice_type %x no_switch_dvlayer_count %x\n",
+							hevc->cur_pic->slice_type,
+							hevc->no_switch_dvlayer_count);
+					output_pic_display(hevc, 1, true);
+				}
+				/* the el ended the access unit, so its bl picture is complete */
+				if (vdec->master) {
+					struct hevc_state_s *hevc_ba =
+						(struct hevc_state_s *)vdec->master->private;
+
+					if (hevc_ba->cur_pic &&
+						hevc_ba->cur_pic->slice_type == 2 &&
+						hevc_ba->vf_pre_count == 0)
+						output_pic_display(hevc_ba, 1, true);
+				}
 			}
 			vdec_schedule_work(&hevc->work);
 		}
@@ -14893,7 +14915,7 @@ done_end:
 			stream base: stream buf empty or timeout
 			frame base: vdec_prepare_input fail
 		*/
-		if (!vdec_has_more_input(vdec)) {
+		if (hevc->input_ended) {
 			hevc->dec_result = DEC_RESULT_EOS;
 			vdec_schedule_work(&hevc->work);
 			return;
@@ -14928,23 +14950,30 @@ done_end:
 			}
 		}
 	} else if (hevc->dec_result == DEC_RESULT_EOS) {
-		struct PIC_s *pic;
-		hevc->stat |= STAT_EOS;
-		hevc->eos = 1;
+		struct vdec_s *pair = vdec->slave ? vdec->slave : vdec->master;
+		struct hevc_state_s *partner = pair ? pair->private : NULL;
+
 #ifdef CONFIG_AMLOGIC_MEDIA_ENHANCEMENT_DOLBYVISION
 		if ((vdec_dual(vdec)) && aux_data_is_available(hevc))
 			if (hevc->decoding_pic)
 				dolby_get_meta(hevc);
 #endif
-		check_pic_decoded_error(hevc,
-			hevc->pic_decoded_lcu_idx);
-		pic = get_pic_by_POC(hevc, hevc->curr_POC);
 		hevc_print(hevc, PRINT_FLAG_VDEC_STATUS,
-			"%s: end of stream, last dec poc %d => 0x%pf\n",
-			__func__, hevc->curr_POC, pic);
-		flush_output(hevc, pic);
+			"%s: end of stream, last dec poc %d\n",
+			__func__, hevc->curr_POC);
+		/* el first: a bl picture takes its pair when it is shown */
+		if (partner && vdec->slave)
+			end_layer(partner);
+		end_layer(hevc);
+		if (partner && vdec->master)
+			end_layer(partner);
+		/* userspace ends its drain on this, so only after both flushes */
+		hevc->stat |= STAT_EOS;
+		if (partner)
+			partner->stat |= STAT_EOS;
 		/* dummy vf with eos flag to backend */
-		notify_v4l_eos(hw_to_vdec(hevc));
+		if (hevc->is_used_v4l)
+			notify_v4l_eos(hw_to_vdec(hevc));
 #ifdef CONFIG_AMLOGIC_MEDIA_ENHANCEMENT_DOLBYVISION
 		hevc->shift_byte_count_lo
 			= READ_VREG(HEVC_SHIFT_BYTE_COUNT);
@@ -15342,7 +15371,8 @@ static unsigned long run_ready(struct vdec_s *vdec, unsigned long mask)
 			(int)(get_jiffies_64() - hevc->sc_start_time) * 1000/HZ);
 	}
 	if (vdec_stream_based(vdec)
-			&& pre_decode_buf_level != 0) {
+			&& pre_decode_buf_level != 0
+			&& !vdec->input.eos) {
 			u32 rp, wp, level;
 
 			rp = STBUF_READ(&vdec->vbuf, get_rp);
@@ -15450,6 +15480,7 @@ static void run(struct vdec_s *vdec, unsigned long mask,
 	unsigned char check_sum = 0;
 
 	run_count[hevc->index]++;
+	hevc->input_ended = false;
 	hevc->vdec_cb_arg = arg;
 	hevc->vdec_cb = callback;
 	hevc->aux_data_dirty = 1;
@@ -15487,6 +15518,7 @@ static void run(struct vdec_s *vdec, unsigned long mask,
 		r = hevc->data_size;
 		if ((r < 0) || (hevc->chunk == NULL)) {
 			input_empty[hevc->index]++;
+			hevc->input_ended = !vdec_has_more_input(vdec);
 			hevc->dec_result = DEC_RESULT_AGAIN;
 			hevc_print(hevc, PRINT_FLAG_VDEC_DETAIL,
 				"%s: Insufficient data, r %d, hevc->chunk %p\n", __func__, r, hevc->chunk);
@@ -15504,6 +15536,7 @@ static void run(struct vdec_s *vdec, unsigned long mask,
 		r = vdec_prepare_input(vdec, &hevc->chunk);
 		if (r < 0) {
 			input_empty[hevc->index]++;
+			hevc->input_ended = !vdec_has_more_input(vdec);
 			hevc->dec_result = DEC_RESULT_AGAIN;
 			hevc_print(hevc, PRINT_FLAG_VDEC_DETAIL,
 				"ammvdec_vh265: Insufficient data\n");
