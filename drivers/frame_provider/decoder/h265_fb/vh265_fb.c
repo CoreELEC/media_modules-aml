@@ -15245,6 +15245,9 @@ static int check_dirty_data(struct vdec_s *vdec)
 	u32 wp, rp, level;
 	u32 rp_set;
 
+	if (vdec->master)
+		return 0;
+
 	rp = STBUF_READ(&vdec->vbuf, get_rp);
 	wp = hevc->pre_parser_wr_ptr;
 
